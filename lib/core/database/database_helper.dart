@@ -14,8 +14,12 @@ class DatabaseHelper {
     return _database!;
   }
 
+  Future<String> get databasePath async {
+    return join(await getDatabasesPath(), 'my_records.db');
+  }
+
   Future<Database> _initDatabase() async {
-    String path = join(await getDatabasesPath(), 'my_records.db');
+    final path = await databasePath;
     return await openDatabase(
       path,
       version: 3,
@@ -162,7 +166,18 @@ class DatabaseHelper {
   }
 
   Future<void> close() async {
-    final db = await database;
-    db.close();
+    final db = _database;
+    if (db == null) return;
+
+    final checkpoint = await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    final busy = checkpoint.isEmpty ? 0 : checkpoint.first['busy'];
+    if (busy is num && busy > 0) {
+      throw StateError('Database is busy and cannot be safely closed.');
+    }
+
+    await db.close();
+    if (identical(_database, db)) {
+      _database = null;
+    }
   }
 }

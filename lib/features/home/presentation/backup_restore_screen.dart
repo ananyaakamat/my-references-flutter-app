@@ -7,15 +7,18 @@ import 'package:share_plus/share_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../../core/services/backup_service.dart';
 import '../../folders/providers/folder_provider.dart';
+import '../../records/providers/record_provider.dart';
 
 class BackupInfo {
   final String id;
+  final String filePath;
   final String displayName;
   final DateTime createdTime;
   final int size;
 
   BackupInfo({
     required this.id,
+    required this.filePath,
     required this.displayName,
     required this.createdTime,
     required this.size,
@@ -274,11 +277,11 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
 
       List<BackupInfo> backups = [];
 
-      for (String path in backupPaths) {
+      for (String filePath in backupPaths) {
         if (kDebugMode) {
-          print('Processing path: $path');
+          print('Processing path: $filePath');
         }
-        final file = File(path);
+        final file = File(filePath);
         final exists = await file.exists();
         if (kDebugMode) {
           print('  File exists: $exists');
@@ -291,6 +294,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
           }
           backups.add(BackupInfo(
             id: fileName,
+            filePath: filePath,
             displayName: fileName,
             createdTime: stat.modified,
             size: stat.size,
@@ -430,9 +434,9 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
             Text('Records backed up: ${backupStats['records']}'),
             const SizedBox(height: 12),
             Text(
-              'Your backup contains all folders and their respective records. '
-              'It is encrypted for this app installation and can be restored '
-              'without a password here.',
+              'This is an unencrypted SQLite database containing all app data. '
+              'It can be restored on another device or profile without a password. '
+              'Anyone with the file can read its contents.',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ],
@@ -503,10 +507,6 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
 
   Future<void> _restoreBackup(BackupInfo backup) async {
     try {
-      final backupPaths = await _backupService.getAvailableBackups();
-      final backupPath =
-          backupPaths.firstWhere((path) => path.contains(backup.id));
-
       // Confirm restore action
       final confirmed = await _showConfirmDialog(
         'Restore Backup',
@@ -519,7 +519,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
         _isLoading = true;
       });
 
-      await _backupService.restoreFromBackup(backupPath);
+      await _backupService.restoreFromBackup(backup.filePath);
 
       if (mounted) {
         setState(() {
@@ -531,6 +531,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
           if (mounted) {
             // Refresh the folder provider to show restored data
             ref.invalidate(folderProvider);
+            ref.invalidate(recordProvider);
 
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -558,10 +559,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
 
   Future<void> _shareBackup(BackupInfo backup) async {
     try {
-      final backupPaths = await _backupService.getAvailableBackups();
-      final backupPath =
-          backupPaths.firstWhere((path) => path.contains(backup.id));
-      final backupFile = File(backupPath);
+      final backupFile = File(backup.filePath);
 
       if (!await backupFile.exists()) {
         _showErrorDialog('Backup file not found');
@@ -605,10 +603,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
     if (!confirmed) return;
 
     try {
-      final backupPaths = await _backupService.getAvailableBackups();
-      final backupPath =
-          backupPaths.firstWhere((path) => path.contains(backup.id));
-      final backupFile = File(backupPath);
+      final backupFile = File(backup.filePath);
 
       if (await backupFile.exists()) {
         await backupFile.delete();
@@ -1241,24 +1236,24 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
               ),
               SizedBox(height: 16),
               Text(
-                'Backup protection:',
+                'Backup format and privacy:',
                 style:
                     TextStyle(fontWeight: FontWeight.w600, color: Colors.teal),
               ),
               SizedBox(height: 8),
               Text(
-                  '• Backups are encrypted with a key stored securely on this app installation; no password is set or entered'),
+                  '• Tap "Create Backup" to save a complete SQLite database without a password'),
+              SizedBox(height: 4),
+              Text('• Includes all database tables, records, and fields'),
               SizedBox(height: 4),
               Text(
-                  '• Tap "Create Backup" to create a backup without a password'),
+                  '• Backup files are not encrypted; anyone with the file can read its contents, so keep it private'),
               SizedBox(height: 4),
               Text(
-                  '• Backups cannot be restored if this app installation key is lost or on another installation'),
+                  '• The existing .db.enc filename extension is retained, but each file contains a SQLite database'),
               SizedBox(height: 4),
               Text(
-                  '• Older password-protected backups are not supported; attempting to restore one leaves the file and current data unchanged'),
-              SizedBox(height: 4),
-              Text('• Backup files are saved with .db.enc extension'),
+                  '• Transfer a backup to restore it on another device or Android profile'),
               SizedBox(height: 16),
               Text(
                 'Automatic Backup:',
@@ -1275,10 +1270,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
               Text(
                   '• Runs automatically in the background without device constraints'),
               SizedBox(height: 4),
-              Text('• Keeps up to 3 most recent password-free .db.enc backups'),
-              SizedBox(height: 4),
-              Text(
-                  '• Older password-protected and legacy .json.enc backups are preserved'),
+              Text('• Keeps up to 3 most recent valid SQLite backups'),
               SizedBox(height: 16),
               Text(
                 'Manual Backup:',
@@ -1287,10 +1279,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
               SizedBox(height: 8),
               Text('• Tap "Create Backup" to manually backup your data'),
               SizedBox(height: 4),
-              Text(
-                  '• Requires at least one existing folder to create a backup'),
-              SizedBox(height: 4),
-              Text('• Exports all your folders and their respective records'),
+              Text('• Copies the complete local SQLite database'),
               SizedBox(height: 4),
               Text('• Shows accurate count of backed up folders and records'),
               SizedBox(height: 4),
@@ -1304,13 +1293,10 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
                     fontWeight: FontWeight.w600, color: Colors.orange),
               ),
               SizedBox(height: 8),
-              Text(
-                  '• Retains up to 3 most recent password-free .db.enc backups'),
+              Text('• Retains up to 3 most recent valid SQLite backups'),
               SizedBox(height: 4),
               Text(
-                  '• Password-protected and unreadable backup files are preserved'),
-              SizedBox(height: 4),
-              Text('• Legacy .json.enc files are preserved'),
+                  '• Files that are not valid SQLite backups are not listed for restore'),
               SizedBox(height: 4),
               Text('• Cleanup runs after every backup creation'),
               SizedBox(height: 4),
@@ -1322,14 +1308,14 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
               ),
               SizedBox(height: 8),
               Text(
-                  '• Choose a compatible .db.enc backup from the list, tap "Restore", and confirm; no password is requested'),
-              SizedBox(height: 4),
-              Text('• Also supports legacy .json.enc backup files'),
+                  '• Choose a valid .db.enc backup from the list, tap "Restore", and confirm; no password is needed'),
               SizedBox(height: 4),
               Text(
-                  '• Automatically detects My References and legacy My Records backup files'),
+                  '• Restores all tables, records, and fields from the SQLite database'),
               SizedBox(height: 4),
-              Text('• Replaces all current data with backup data'),
+              Text('• Backups can be transferred between devices and profiles'),
+              SizedBox(height: 4),
+              Text('• Replaces the current local database with backup data'),
               SizedBox(height: 4),
               Text('• This action cannot be undone'),
               SizedBox(height: 4),
@@ -1346,7 +1332,7 @@ class _BackupRestoreScreenState extends ConsumerState<BackupRestoreScreen>
               SizedBox(height: 4),
               Text('• View when the last backup was performed'),
               SizedBox(height: 4),
-              Text('• Automatic cleanup retains up to 3 compatible backups'),
+              Text('• Automatic cleanup retains up to 3 valid SQLite backups'),
             ],
           ),
         ),

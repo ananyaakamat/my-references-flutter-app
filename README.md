@@ -59,22 +59,26 @@ The current schema is version 3. The schema defines `folders` and `records`
 tables used by the current category and reference workflows, as well as
 `certificates`, `documents`, `education`, and `personal_info` tables.
 
-There is no cloud synchronization. Backups contain category and reference
-records, are encrypted, use the `.db.enc` extension, and are saved under
+There is no cloud synchronization. Backups are complete, unencrypted copies of
+the SQLite database, including all tables, records, and fields. They keep the
+`.db.enc` filename extension for compatibility and are saved under
 `Downloads/my_references` on Android. The app supports manual backups and
-daily or weekly automatic backup settings. It retains up to three recent
-password-free `.db.enc` backups; older password-protected and legacy `.json.enc`
-files are preserved by automatic cleanup.
+daily or weekly automatic backup settings, retaining up to three recent valid
+SQLite backups.
 
-New backups use an encryption key stored securely by the current app
-installation. No password is required to create or restore them. Because the
-key is installation-specific, these backups cannot be restored by another
-installation or after the key is lost.
+These database files can be transferred and restored on another device or
+Android profile without a password. They are not encrypted; anyone with access
+to a backup file can read its contents. Store and share backup files carefully.
 
-**Restore replaces the current category and reference data.** Create a backup
-before restoring if you need to preserve the current data. Backup files and
-local database contents may contain personal information; do not commit them
-to source control or share them publicly.
+To create one, open **Settings > Backup & Restore** and tap **Create Backup**.
+To restore it on another device or profile, copy the file into that device's
+`Downloads/my_references` folder, refresh the backup list, select the file, and
+confirm the restore. The app checks the SQLite file integrity and required
+tables before replacing the current database.
+
+**Restore replaces the current local database.** Create a backup first if you
+need to preserve the current data. Backups made using older encrypted formats
+are not supported or listed for restore; those files are left untouched.
 
 ## Project structure
 
@@ -142,11 +146,10 @@ from their stored icon code points at runtime. Flutter writes the APK under
 
 - The current application is focused on Android and local data storage.
 - URL activation is limited to valid HTTP and HTTPS web URLs.
-- Password-protected backups created by older app versions are not supported
-  by the current restore workflow. An attempted restore reports the limitation
-  before changing current app data or modifying the backup file.
-- The current backup workflow exports categories and references. Other tables
-  present in the database schema are not exposed as active screens in the
-  current app workflow.
+- Only valid SQLite database backups are offered for restore. Older encrypted
+  backup files are not supported and are left untouched.
+- The main screens focus on categories and references. The full database
+  backup also includes other schema tables, such as certificates, documents,
+  education, and personal information.
 - Restoring a backup replaces the categories and references currently stored
   by the app.

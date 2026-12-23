@@ -26,31 +26,16 @@ class AutomaticBackupService {
             'AutomaticBackup: Triggering backup after $operation $entityType${entityName != null ? ' "$entityName"' : ''}');
       }
 
-      // Check if there are folders to backup before creating backup
-      final hasFolders = await _backupService.hasFoldersToBackup();
-      if (!hasFolders) {
-        if (kDebugMode) {
-          print('AutomaticBackup: Skipping backup - no folders to backup');
-        }
-        return;
-      }
-
       // Create automatic backup
       final result = await _backupService.createBackup(isAutoBackup: true);
 
-      if (result['filePath'].toString().isNotEmpty) {
-        if (kDebugMode) {
-          final stats = result['stats'] as Map<String, dynamic>;
-          print(
-              'AutomaticBackup: Backup created successfully after $operation $entityType');
-          print(
-              'AutomaticBackup: Backup contains ${stats['folders']} folders and ${stats['records']} records');
-          print('AutomaticBackup: Backup file: ${result['filePath']}');
-        }
-      } else {
-        if (kDebugMode) {
-          print('AutomaticBackup: Backup skipped - no data to backup');
-        }
+      if (kDebugMode) {
+        final stats = result['stats'] as Map<String, dynamic>;
+        print(
+            'AutomaticBackup: Backup created successfully after $operation $entityType');
+        print(
+            'AutomaticBackup: Backup contains ${stats['folders']} folders and ${stats['records']} records');
+        print('AutomaticBackup: Backup file: ${result['filePath']}');
       }
     } catch (e) {
       // Don't throw the error as it shouldn't break the main operation

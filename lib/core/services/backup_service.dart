@@ -1,16 +1,13 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
-import 'package:flutter/foundation.dart' hide Key;
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
-import 'package:encrypt/encrypt.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../database/database_helper.dart'; // WorkManager callback for background backup task
 
@@ -57,20 +54,15 @@ class BackupService {
   static const String _autoBackupFrequencyKey = 'auto_backup_frequency';
   static const String _lastBackupKey = 'last_backup_timestamp';
 
-  // Encryption constants
-  static const String _deviceKeyStorageKey = 'backup_device_key';
-
-  static const int _keyLength = 32; // 256 bits
-  static const int _ivLength = 16; // 128 bits
-
-  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
-    aOptions: AndroidOptions(
-      encryptedSharedPreferences: true,
-    ),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock_this_device,
-    ),
-  );
+  static const String _sqliteHeader = 'SQLite format 3\u0000';
+  static const Set<String> _requiredTables = {
+    'folders',
+    'records',
+    'certificates',
+    'documents',
+    'education',
+    'personal_info',
+  };
 
   static BackupService? _instance;
   static BackupService get instance {
@@ -160,74 +152,17 @@ class BackupService {
   }
 
   Future<Map<String, dynamic>> createBackup({bool isAutoBackup = false}) async {
+    final dbHelper = DatabaseHelper();
     try {
-      final dbHelper = DatabaseHelper();
+      final db = await dbHelper.database;
+      final counts = await db.rawQuery(
+        'SELECT (SELECT COUNT(*) FROM folders) AS folders, '
+        '(SELECT COUNT(*) FROM records) AS records',
+      );
+      final folderCount = (counts.first['folders'] as num).toInt();
+      final recordCount = (counts.first['records'] as num).toInt();
+      final databaseFile = File(await dbHelper.databasePath);
 
-      // Get all folders from database
-      final folders = await dbHelper.query('folders');
-
-      // Check if there are existing folders - only create backup if folders exist
-      if (folders.isEmpty) {
-        if (isAutoBackup) {
-          // For auto backup, just skip silently
-          if (kDebugMode) {
-            print('Auto-backup skipped: No folders to backup');
-          }
-          return {
-            'filePath': '',
-            'stats': {'folders': 0, 'records': 0}
-          };
-        }
-        throw Exception(
-            'No folders found. Create some folders with records before creating a backup.');
-      }
-
-      // Get all records from database (includes records for all folders)
-      final allRecords = await dbHelper.query('records');
-
-      // Filter records to only include those that belong to existing folders
-      final folderIds = folders.map((f) => f['id'] as int).toSet();
-      final records = allRecords
-          .where((r) => folderIds.contains(r['folder_id'] as int))
-          .toList();
-
-      // Debug logging
-      if (kDebugMode) {
-        print(
-            'DEBUG: Found ${allRecords.length} total records, ${records.length} valid records for ${folders.length} folders');
-        print('DEBUG: Folder IDs: ${folders.map((f) => f['id']).toList()}');
-        print(
-            'DEBUG: Valid Records: ${records.map((r) => 'ID:${r['id']} - "${r['field_name']}" (folder: ${r['folder_id']})').toList()}');
-
-        // Check for orphaned records and clean them up
-        final orphanedRecords = allRecords
-            .where((r) => !folderIds.contains(r['folder_id'] as int))
-            .toList();
-        if (orphanedRecords.isNotEmpty) {
-          print(
-              'DEBUG: Found ${orphanedRecords.length} orphaned records (cleaning up): ${orphanedRecords.map((r) => 'ID:${r['id']} - "${r['field_name']}" (folder: ${r['folder_id']})').toList()}');
-
-          // Clean up orphaned records from the database
-          for (final orphanedRecord in orphanedRecords) {
-            await dbHelper.delete('records', 'id = ?', [orphanedRecord['id']]);
-          }
-
-          print(
-              'DEBUG: Cleaned up ${orphanedRecords.length} orphaned records from database');
-        }
-      }
-
-      // Create backup data structure with all folders and their respective records
-      final backupData = {
-        'version': '1.0',
-        'timestamp': DateTime.now().toIso8601String(),
-        'folders': folders,
-        'records': records,
-        'totalFolders': folders.length,
-        'totalRecords': records.length,
-      };
-
-      // Create backup filename with 12-hour format
       final timestamp = DateTime.now();
       final hour12 = timestamp.hour > 12
           ? timestamp.hour - 12
@@ -236,23 +171,24 @@ class BackupService {
       final formattedDate =
           "${timestamp.day}${_getMonthName(timestamp.month)}${timestamp.year.toString().substring(2)}_${hour12.toString().padLeft(2, '0')}${timestamp.minute.toString().padLeft(2, '0')}$amPM";
       final filename = 'my_references$formattedDate.db.enc';
-
-      // Get backup folder
       final backupDir = await _createBackupFolder();
-      final filePath = '${backupDir.path}/$filename';
+      final filePath = await _nextBackupFilePath(backupDir, filename);
+      final temporaryFile = File('$filePath.tmp');
 
-      // Encrypt backup data using the device key stored in secure storage.
-      final jsonData = jsonEncode(backupData);
-      final encryptedData = await _encryptData(jsonData);
+      await dbHelper.close();
+      try {
+        await databaseFile.copy(temporaryFile.path);
+        await _validateSqliteDatabase(temporaryFile.path);
+        await temporaryFile.rename(filePath);
+      } finally {
+        if (await temporaryFile.exists()) {
+          await temporaryFile.delete();
+        }
+        await dbHelper.database;
+      }
 
-      // Write encrypted backup file
-      final file = File(filePath);
-      await file.writeAsString(jsonEncode(encryptedData));
-
-      // Clean up old backups
       await _cleanOldBackups(backupDir);
 
-      // Update last backup timestamp
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_lastBackupKey, timestamp.toIso8601String());
 
@@ -263,8 +199,8 @@ class BackupService {
       return {
         'filePath': filePath,
         'stats': {
-          'folders': folders.length,
-          'records': records.length,
+          'folders': folderCount,
+          'records': recordCount,
         }
       };
     } catch (e) {
@@ -276,70 +212,146 @@ class BackupService {
   }
 
   Future<void> restoreFromBackup(String filePath) async {
+    final dbHelper = DatabaseHelper();
     try {
-      final file = File(filePath);
-      if (!await file.exists()) {
+      final backupFile = File(filePath);
+      if (!await backupFile.exists()) {
         throw Exception('Backup file not found');
       }
 
-      final content = await file.readAsString();
-      final rawData = jsonDecode(content) as Map<String, dynamic>;
+      await _validateSqliteDatabase(filePath);
 
-      Map<String, dynamic> backupData;
+      final databasePath = await dbHelper.databasePath;
+      final restoreId = DateTime.now().microsecondsSinceEpoch;
+      final temporaryFile = File('$databasePath.restore.$restoreId.tmp');
+      final previousFile = File('$databasePath.restore.$restoreId.bak');
+      final databaseFile = File(databasePath);
+      var previousFileMoved = false;
+      var replacementInstalled = false;
 
-      // Check if this is an encrypted backup
-      if (rawData.containsKey('encrypted_data') && rawData.containsKey('iv')) {
-        if (kDebugMode) {
-          print('Restore: Processing encrypted backup file');
+      try {
+        await backupFile.copy(temporaryFile.path);
+        await _validateSqliteDatabase(temporaryFile.path);
+        await dbHelper.database;
+        await dbHelper.close();
+        await _removeDatabaseSidecars(databasePath);
+
+        if (await databaseFile.exists()) {
+          await databaseFile.rename(previousFile.path);
+          previousFileMoved = true;
         }
-        final decryptedJson = await _decryptData(rawData);
-        backupData = jsonDecode(decryptedJson) as Map<String, dynamic>;
-      } else {
-        if (kDebugMode) {
-          print('Restore: Processing legacy unencrypted backup file');
+
+        await temporaryFile.rename(databaseFile.path);
+        replacementInstalled = true;
+        await dbHelper.database;
+
+        if (previousFileMoved) {
+          await previousFile.delete();
         }
-        // This is a legacy unencrypted backup
-        backupData = rawData;
-      }
-
-      // Validate backup structure - must contain folders and records
-      if (!backupData.containsKey('folders') ||
-          !backupData.containsKey('records')) {
-        throw Exception(
-            'Invalid backup file format - missing folders or records data');
-      }
-
-      final folders = backupData['folders'] as List;
-      final records = backupData['records'] as List;
-
-      // Validate that backup contains folders (since we only create backups when folders exist)
-      if (folders.isEmpty) {
-        throw Exception('Invalid backup file - no folders found in backup');
-      }
-
-      final dbHelper = DatabaseHelper();
-
-      // Clear existing data (records first to maintain referential integrity)
-      await dbHelper.delete('records', '1 = 1', []);
-      await dbHelper.delete('folders', '1 = 1', []);
-
-      // Restore folders first
-      for (final folder in folders) {
-        await dbHelper.insert('folders', folder as Map<String, dynamic>);
-      }
-
-      // Restore records that belong to the folders
-      for (final record in records) {
-        await dbHelper.insert('records', record as Map<String, dynamic>);
-      }
-
-      // Log restoration info for debugging
-      if (kDebugMode) {
-        print(
-            'Backup restored successfully: ${folders.length} folders, ${records.length} records');
+      } catch (error) {
+        try {
+          if (replacementInstalled) {
+            await dbHelper.close();
+            if (await databaseFile.exists()) {
+              await databaseFile.delete();
+            }
+          }
+          if (previousFileMoved && await previousFile.exists()) {
+            await previousFile.rename(databaseFile.path);
+          }
+          await dbHelper.database;
+        } catch (rollbackError) {
+          throw StateError(
+            'Restore failed and the previous database could not be reopened. '
+            'It is preserved at ${previousFile.path}. Error: $rollbackError',
+          );
+        }
+        rethrow;
+      } finally {
+        if (await temporaryFile.exists()) {
+          await temporaryFile.delete();
+        }
       }
     } catch (e) {
       throw Exception('Failed to restore backup: $e');
+    }
+  }
+
+  Future<String> _nextBackupFilePath(
+      Directory backupDir, String filename) async {
+    final suffix = '.db.enc';
+    final name = filename.substring(0, filename.length - suffix.length);
+    var filePath = path.join(backupDir.path, filename);
+    var duplicate = 1;
+    while (await File(filePath).exists()) {
+      filePath = path.join(backupDir.path, '${name}_$duplicate$suffix');
+      duplicate++;
+    }
+    return filePath;
+  }
+
+  Future<void> _validateSqliteDatabase(String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw const FormatException('The selected backup file does not exist.');
+    }
+
+    final handle = await file.open(mode: FileMode.read);
+    try {
+      final header = await handle.read(16);
+      if (String.fromCharCodes(header) != _sqliteHeader) {
+        throw const FormatException(
+          'This file is not an unencrypted SQLite database backup.',
+        );
+      }
+    } finally {
+      await handle.close();
+    }
+
+    final Database backupDb;
+    try {
+      backupDb = await openDatabase(
+        filePath,
+        readOnly: true,
+        singleInstance: false,
+      );
+    } catch (error) {
+      throw FormatException('The SQLite backup cannot be opened: $error');
+    }
+
+    try {
+      final integrity = await backupDb.rawQuery('PRAGMA integrity_check');
+      if (integrity.length != 1 ||
+          integrity.first.values.first.toString().toLowerCase() != 'ok') {
+        throw const FormatException(
+          'The SQLite backup failed its integrity check.',
+        );
+      }
+
+      final tableRows = await backupDb.rawQuery(
+        "SELECT name FROM sqlite_master "
+        "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+      );
+      final tableNames =
+          tableRows.map((row) => row['name']).whereType<String>().toSet();
+      final missingTables = _requiredTables.difference(tableNames);
+      if (missingTables.isNotEmpty) {
+        throw FormatException(
+          'The SQLite backup is missing required tables: '
+          '${missingTables.join(', ')}.',
+        );
+      }
+    } finally {
+      await backupDb.close();
+    }
+  }
+
+  Future<void> _removeDatabaseSidecars(String databasePath) async {
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      final sidecar = File('$databasePath$suffix');
+      if (await sidecar.exists()) {
+        await sidecar.delete();
+      }
     }
   }
 
@@ -408,21 +420,19 @@ class BackupService {
             debugPrint('Checking file: $fileName');
           }
 
-          // Accept new and legacy prefixes while keeping the .db.enc format.
+          // Keep the existing filename prefixes and extension.
           if (fileName.toLowerCase().endsWith('.db.enc') &&
               (fileName.toLowerCase().contains('my_reference') ||
                   fileName.toLowerCase().contains('my_record'))) {
-            // Create a fresh File instance to avoid caching
             final freshFile = File(entity.path);
-            // Verify file actually exists and is readable
             try {
               final exists = await freshFile.exists();
               if (exists) {
-                // Try to get file stats to ensure it's readable
+                await _validateSqliteDatabase(freshFile.path);
                 final stat = await freshFile.stat();
                 if (kDebugMode) {
                   debugPrint(
-                      'Valid backup file: $fileName (${stat.size} bytes, modified: ${stat.modified})');
+                      'Valid SQLite backup: $fileName (${stat.size} bytes, modified: ${stat.modified})');
                 }
                 files.add(freshFile);
               } else {
@@ -432,7 +442,7 @@ class BackupService {
               }
             } catch (e) {
               if (kDebugMode) {
-                debugPrint('Error accessing file $fileName: $e');
+                debugPrint('Skipping invalid backup $fileName: $e');
               }
             }
           }
@@ -574,15 +584,7 @@ class BackupService {
     try {
       final file = File(filePath);
       if (!await file.exists()) return null;
-
-      final content = await file.readAsString();
-      final backupData = jsonDecode(content) as Map<String, dynamic>;
-
-      if (backupData.containsKey('timestamp')) {
-        return DateTime.parse(backupData['timestamp']);
-      }
-
-      return file.statSync().modified;
+      return await file.lastModified();
     } catch (e) {
       return null;
     }
@@ -721,17 +723,12 @@ class BackupService {
         }
 
         try {
-          final metadata =
-              jsonDecode(await entity.readAsString()) as Map<String, dynamic>;
-          final isLegacyPasswordProtected =
-              metadata['is_password_protected'] == true ||
-                  metadata['salt'] != null;
-          if (!isLegacyPasswordProtected) {
-            backupFiles.add(entity);
-          }
+          await _validateSqliteDatabase(entity.path);
+          backupFiles.add(entity);
         } catch (e) {
-          debugPrint(
-              'Preserving backup with unreadable metadata: ${entity.path}: $e');
+          if (kDebugMode) {
+            debugPrint('Preserving non-SQLite backup file: ${entity.path}');
+          }
         }
       }
 
@@ -785,121 +782,7 @@ class BackupService {
     return months[month];
   }
 
-  // ===== ENCRYPTION METHODS =====
-
-  /// Generate or retrieve device-specific encryption key
-  Future<Uint8List> _getOrCreateDeviceKey() async {
-    try {
-      final existingKey = await _secureStorage.read(key: _deviceKeyStorageKey);
-
-      if (existingKey != null) {
-        return base64Decode(existingKey);
-      }
-
-      // Generate new device key
-      final random = Random.secure();
-      final key = Uint8List(_keyLength);
-      for (int i = 0; i < _keyLength; i++) {
-        key[i] = random.nextInt(256);
-      }
-
-      // Store device key securely
-      await _secureStorage.write(
-        key: _deviceKeyStorageKey,
-        value: base64Encode(key),
-      );
-
-      return key;
-    } catch (e) {
-      if (kDebugMode) {
-        print('Error generating/retrieving device key: $e');
-      }
-      rethrow;
-    }
-  }
-
-  /// Generate random IV for encryption
-  Uint8List _generateIV() {
-    final random = Random.secure();
-    final iv = Uint8List(_ivLength);
-    for (int i = 0; i < _ivLength; i++) {
-      iv[i] = random.nextInt(256);
-    }
-    return iv;
-  }
-
-  /// Encrypt data using AES-256-CBC
-  Future<Map<String, dynamic>> _encryptData(String data) async {
-    try {
-      final iv = _generateIV();
-      final key = await _getOrCreateDeviceKey();
-
-      final encrypter = Encrypter(AES(Key(key)));
-      final encrypted = encrypter.encrypt(data, iv: IV(iv));
-
-      return {
-        'encrypted_data': encrypted.base64,
-        'iv': base64Encode(iv),
-      };
-    } catch (e) {
-      if (kDebugMode) {
-        print('Encryption error: $e');
-      }
-      rethrow;
-    }
-  }
-
-  /// Decrypt data using AES-256-CBC
-  Future<String> _decryptData(Map<String, dynamic> encryptedData) async {
-    try {
-      if (encryptedData['is_password_protected'] == true ||
-          encryptedData['salt'] != null) {
-        throw UnsupportedError(
-          'This backup uses password-based encryption from an older app version '
-          'and cannot be restored by this version. The backup file and current '
-          'app data were not changed.',
-        );
-      }
-
-      final encryptedBase64 = encryptedData['encrypted_data'] as String;
-      final ivBase64 = encryptedData['iv'] as String;
-      final iv = base64Decode(ivBase64);
-      if (kDebugMode) {
-        print('Decrypt: Using device-specific key decryption');
-      }
-      final key = await _getOrCreateDeviceKey();
-
-      final encrypter = Encrypter(AES(Key(key)));
-      final encrypted = Encrypted.fromBase64(encryptedBase64);
-      final decrypted = encrypter.decrypt(encrypted, iv: IV(iv));
-
-      return decrypted;
-    } catch (e) {
-      if (kDebugMode) {
-        print('Decryption error: $e');
-      }
-      rethrow;
-    }
-  }
-
-  /// Check if a backup file is encrypted
-  Future<bool> isBackupEncrypted(String filePath) async {
-    try {
-      final file = File(filePath);
-      if (!await file.exists()) {
-        return false;
-      }
-
-      final content = await file.readAsString();
-      final data = jsonDecode(content) as Map<String, dynamic>;
-
-      return data.containsKey('encrypted_data') && data.containsKey('iv');
-    } catch (e) {
-      return false;
-    }
-  }
-
-  /// Get backup info including encryption status
+  /// Get information about a SQLite backup.
   Future<Map<String, dynamic>> getBackupInfo(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -907,28 +790,29 @@ class BackupService {
     }
 
     final stat = await file.stat();
-    final content = await file.readAsString();
-    final data = jsonDecode(content) as Map<String, dynamic>;
-
-    // Check if encrypted
-    final isEncrypted =
-        data.containsKey('encrypted_data') && data.containsKey('iv');
-
-    Map<String, dynamic>? actualBackupData;
-    if (!isEncrypted) {
-      // Legacy unencrypted backup
-      actualBackupData = data;
+    await _validateSqliteDatabase(filePath);
+    final backupDb = await openDatabase(
+      filePath,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      final counts = await backupDb.rawQuery(
+        'SELECT (SELECT COUNT(*) FROM folders) AS folders, '
+        '(SELECT COUNT(*) FROM records) AS records',
+      );
+      final version = await backupDb.rawQuery('PRAGMA user_version');
+      return {
+        'filename': path.basename(filePath),
+        'size': stat.size,
+        'created': stat.modified,
+        'folder_count': (counts.first['folders'] as num).toInt(),
+        'record_count': (counts.first['records'] as num).toInt(),
+        'version': version.first.values.first,
+      };
+    } finally {
+      await backupDb.close();
     }
-
-    return {
-      'filename': path.basename(filePath),
-      'size': stat.size,
-      'created': stat.modified,
-      'is_encrypted': isEncrypted,
-      'folder_count': actualBackupData?['totalFolders'] ?? 0,
-      'record_count': actualBackupData?['totalRecords'] ?? 0,
-      'version': actualBackupData?['version'] ?? '1.0',
-    };
   }
 
   /// Manually force cleanup of old backup files
