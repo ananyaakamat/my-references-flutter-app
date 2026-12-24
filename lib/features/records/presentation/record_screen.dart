@@ -31,6 +31,7 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
   String? _highlightedRecordId;
   static String? _lastProcessedRecordId;
   String _searchQuery = '';
+  bool _isAlphabeticalSort = false;
   Timer? _debounceTimer;
 
   @override
@@ -354,6 +355,11 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
       }).toList();
     }
 
+    if (_isAlphabeticalSort) {
+      records.sort((a, b) =>
+          a.fieldName.toLowerCase().compareTo(b.fieldName.toLowerCase()));
+    }
+
     return records;
   }
 
@@ -382,13 +388,14 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
                 fontWeight: FontWeight.bold,
               ),
             ),
-            Text(
-              '${records.length} records',
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            if (unfilteredRecords.isNotEmpty)
+              Text(
+                '${unfilteredRecords.length} ${unfilteredRecords.length == 1 ? 'Record' : 'Records'}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
           ],
         ),
         leading: IconButton(
@@ -402,6 +409,22 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
               _showHelpDialog(context);
             },
             tooltip: 'Help',
+          ),
+          IconButton(
+            icon: Icon(
+              Icons.sort_by_alpha,
+              color: _isAlphabeticalSort
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+            ),
+            onPressed: () {
+              setState(() {
+                _isAlphabeticalSort = !_isAlphabeticalSort;
+              });
+            },
+            tooltip: _isAlphabeticalSort
+                ? 'Show current record order'
+                : 'Sort records A-Z',
           ),
           IconButton(
             icon: Icon(isDarkMode ? Icons.light_mode : Icons.dark_mode),
@@ -572,8 +595,6 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
               fontWeight: FontWeight.w600,
               fontSize: 16,
             ),
-            overflow: TextOverflow.ellipsis,
-            maxLines: 1,
           ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -608,8 +629,6 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
                                 Theme.of(context).colorScheme.onSurfaceVariant,
                             fontSize: 14,
                           ),
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 2,
                         ),
                 );
               }),
@@ -885,8 +904,7 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
       builder: (context) => AlertDialog(
         title: Text(
           record.fieldName,
-          overflow: TextOverflow.ellipsis,
-          maxLines: 2,
+          softWrap: true,
         ),
         content: SingleChildScrollView(
           child: Column(
@@ -1040,6 +1058,16 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
               Text('• Records from global search are highlighted when opened'),
               SizedBox(height: 18),
               Text(
+                'Sorting',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              SizedBox(height: 12),
+              Text(
+                  '• Tap the A-Z icon in the top bar to sort records by name, case-insensitively'),
+              SizedBox(height: 6),
+              Text('• Tap A-Z again to return to the current record order'),
+              SizedBox(height: 18),
+              Text(
                 'Record Duplication',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
@@ -1082,7 +1110,11 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
               SizedBox(height: 12),
-              Text('• Records are sorted by creation date (newest first)'),
+              Text(
+                  '• Record counts use Record/Records; zero counts are hidden'),
+              SizedBox(height: 6),
+              Text(
+                  '• Long field values wrap on cards and in the details dialog'),
               SizedBox(height: 6),
               Text('• Highlighted records have enhanced borders and shadows'),
               SizedBox(height: 6),

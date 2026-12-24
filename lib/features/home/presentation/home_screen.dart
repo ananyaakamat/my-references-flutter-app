@@ -39,6 +39,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   int _selectedFilter = _allCategoriesFilter;
   List<SearchResult> _searchResults = [];
   bool _isSearching = false;
+  bool _isAlphabeticalSort = false;
   Timer? _debounceTimer;
 
   @override
@@ -163,19 +164,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Category Lists',
+              'Categories List',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
               ),
             ),
-            Text(
-              '$folderCount folders',
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            if (folderCount > 0)
+              Text(
+                '$folderCount ${folderCount == 1 ? 'Category' : 'Categories'}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
           ],
         ),
         actions: [
@@ -187,6 +189,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             },
             tooltip:
                 isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+          ),
+          IconButton(
+            icon: Icon(
+              Icons.sort_by_alpha,
+              color: _isAlphabeticalSort
+                  ? Theme.of(context).colorScheme.primary
+                  : null,
+            ),
+            onPressed: () {
+              setState(() {
+                _isAlphabeticalSort = !_isAlphabeticalSort;
+              });
+            },
+            tooltip: _isAlphabeticalSort
+                ? 'Show custom category order'
+                : 'Sort categories A-Z',
           ),
           IconButton(
             icon: const Icon(Icons.help_outline),
@@ -587,14 +605,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Widget _buildFolderList(
       BuildContext context, List<FolderModel> folders, WidgetRef ref) {
-    // Sort folders by sortOrder
     final sortedFolders = List<FolderModel>.from(folders)
-      ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+      ..sort(
+        _isAlphabeticalSort
+            ? (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())
+            : (a, b) => a.sortOrder.compareTo(b.sortOrder),
+      );
 
     return ReorderableListView.builder(
       padding: const EdgeInsets.all(16.0),
       itemCount: sortedFolders.length,
       onReorder: (oldIndex, newIndex) {
+        if (_isAlphabeticalSort) {
+          setState(() {
+            _isAlphabeticalSort = false;
+          });
+        }
         _handleReorder(oldIndex, newIndex, sortedFolders, ref);
       },
       itemBuilder: (context, index) {
@@ -652,15 +678,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 maxLines: 2,
               ),
             ],
-            const SizedBox(height: 8),
-            Text(
-              '${folder.recordsCount} records',
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.primary,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
+            if (folder.recordsCount > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${folder.recordsCount} ${folder.recordsCount == 1 ? 'Record' : 'Records'}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
-            ),
+            ],
           ],
         ),
         trailing: SizedBox(
@@ -945,7 +973,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'My References uses Category Lists to organize references.',
+                'My References uses categories to organize references.',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 12),
@@ -962,6 +990,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   '• Use the menu (⋮) to edit, duplicate, or delete categories'),
               SizedBox(height: 6),
               Text('• Drag categories by the handle (☰) to reorder them'),
+              SizedBox(height: 6),
+              Text(
+                  '• Tap the A-Z icon between the theme and Help icons to sort categories by name, case-insensitively'),
+              SizedBox(height: 6),
+              Text('• Tap A-Z again to return to your custom category order'),
               SizedBox(height: 6),
               Text('• Each category shows its reference count and description'),
               SizedBox(height: 18),
@@ -1033,7 +1066,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               SizedBox(height: 12),
               Text('• Folder cards show custom icons and colors'),
               SizedBox(height: 6),
-              Text('• Record counts update in real-time'),
+              Text('• Category and record counts update in real-time'),
+              SizedBox(height: 6),
+              Text(
+                  '• Zero counts are hidden; singular and plural labels are used'),
               SizedBox(height: 6),
               Text('• Empty folders show helpful onboarding messages'),
               SizedBox(height: 6),
