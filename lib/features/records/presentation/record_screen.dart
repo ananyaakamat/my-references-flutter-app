@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/utils/url_launcher_helper.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../../main.dart';
@@ -14,11 +15,13 @@ import 'add_record_dialog.dart';
 class RecordScreen extends ConsumerStatefulWidget {
   final FolderModel folder;
   final String? highlightRecordId;
+  final bool openHighlightedRecordDetails;
 
   const RecordScreen({
     super.key,
     required this.folder,
     this.highlightRecordId,
+    this.openHighlightedRecordDetails = false,
   });
 
   @override
@@ -26,17 +29,21 @@ class RecordScreen extends ConsumerStatefulWidget {
 }
 
 class _RecordScreenState extends ConsumerState<RecordScreen> {
+  String get _sortPreferenceKey =>
+      'records_alphabetical_sort_${widget.folder.id}';
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   String? _highlightedRecordId;
   static String? _lastProcessedRecordId;
   String _searchQuery = '';
   bool _isAlphabeticalSort = false;
+  bool _hasScheduledHighlightedRecordDetails = false;
   Timer? _debounceTimer;
 
   @override
   void initState() {
     super.initState();
+    _restoreAlphabeticalSortPreference();
     debugPrint(
         'DEBUG: initState called with highlightRecordId: ${widget.highlightRecordId}');
     _highlightedRecordId = widget.highlightRecordId;
@@ -80,6 +87,24 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
         }
       }
     });
+  }
+
+  Future<void> _restoreAlphabeticalSortPreference() async {
+    final preferences = await SharedPreferences.getInstance();
+    final isAlphabeticalSort = preferences.getBool(_sortPreferenceKey) ?? false;
+    if (mounted) {
+      setState(() {
+        _isAlphabeticalSort = isAlphabeticalSort;
+      });
+    }
+  }
+
+  Future<void> _setAlphabeticalSort(bool value) async {
+    setState(() {
+      _isAlphabeticalSort = value;
+    });
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(_sortPreferenceKey, value);
   }
 
   bool _isScrolling = false; // Add flag to prevent multiple scroll attempts
@@ -368,6 +393,26 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
     debugPrint(
         'DEBUG: build() called - _isScrolling: $_isScrolling, widget.highlightRecordId: ${widget.highlightRecordId}');
     final allRecords = ref.watch(recordProvider);
+    if (widget.openHighlightedRecordDetails &&
+        !_hasScheduledHighlightedRecordDetails) {
+      final highlightedRecordId = int.tryParse(widget.highlightRecordId ?? '');
+      RecordModel? highlightedRecord;
+      for (final record in allRecords) {
+        if (record.id == highlightedRecordId &&
+            record.folderId == widget.folder.id) {
+          highlightedRecord = record;
+          break;
+        }
+      }
+      if (highlightedRecord != null) {
+        _hasScheduledHighlightedRecordDetails = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _showRecordDetailsDialog(context, highlightedRecord!);
+          }
+        });
+      }
+    }
     // Get unfiltered records count for search visibility check
     final unfilteredRecords = allRecords
         .where((record) => record.folderId == widget.folder.id)
@@ -417,11 +462,7 @@ class _RecordScreenState extends ConsumerState<RecordScreen> {
                   ? Theme.of(context).colorScheme.primary
                   : null,
             ),
-            onPressed: () {
-              setState(() {
-                _isAlphabeticalSort = !_isAlphabeticalSort;
-              });
-            },
+            onPressed: () => _setAlphabeticalSort(!_isAlphabeticalSort),
             tooltip: _isAlphabeticalSort
                 ? 'Show current record order'
                 : 'Sort records A-Z',

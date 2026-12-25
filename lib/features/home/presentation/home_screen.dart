@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../main.dart';
 import '../../folders/providers/folder_provider.dart';
 import '../../folders/presentation/create_folder_dialog.dart';
@@ -33,6 +34,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  static const String _sortPreferenceKey = 'categories_alphabetical_sort';
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   static const int _allCategoriesFilter = -1;
@@ -45,6 +47,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _restoreAlphabeticalSortPreference();
     _searchController.addListener(() {
       setState(() {
         _searchQuery = _searchController.text;
@@ -58,6 +61,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         _searchRecords();
       });
     });
+  }
+
+  Future<void> _restoreAlphabeticalSortPreference() async {
+    final preferences = await SharedPreferences.getInstance();
+    final isAlphabeticalSort = preferences.getBool(_sortPreferenceKey) ?? false;
+    if (mounted) {
+      setState(() {
+        _isAlphabeticalSort = isAlphabeticalSort;
+      });
+    }
+  }
+
+  Future<void> _setAlphabeticalSort(bool value) async {
+    setState(() {
+      _isAlphabeticalSort = value;
+    });
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setBool(_sortPreferenceKey, value);
   }
 
   @override
@@ -197,11 +218,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ? Theme.of(context).colorScheme.primary
                   : null,
             ),
-            onPressed: () {
-              setState(() {
-                _isAlphabeticalSort = !_isAlphabeticalSort;
-              });
-            },
+            onPressed: () => _setAlphabeticalSort(!_isAlphabeticalSort),
             tooltip: _isAlphabeticalSort
                 ? 'Show custom category order'
                 : 'Sort categories A-Z',
@@ -461,8 +478,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             fontWeight: FontWeight.w600,
             fontSize: 16,
           ),
-          overflow: TextOverflow.ellipsis,
-          maxLines: 1,
         ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -492,8 +507,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 Theme.of(context).colorScheme.onSurfaceVariant,
                             fontSize: 13,
                           ),
-                          overflow: TextOverflow.ellipsis,
-                          maxLines: 1,
                         ),
                 )),
             const SizedBox(height: 8),
@@ -527,6 +540,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               builder: (context) => RecordScreen(
                 folder: result.folder,
                 highlightRecordId: result.record.id?.toString(),
+                openHighlightedRecordDetails: true,
               ),
             ),
           );
@@ -617,9 +631,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       itemCount: sortedFolders.length,
       onReorder: (oldIndex, newIndex) {
         if (_isAlphabeticalSort) {
-          setState(() {
-            _isAlphabeticalSort = false;
-          });
+          _setAlphabeticalSort(false);
         }
         _handleReorder(oldIndex, newIndex, sortedFolders, ref);
       },
