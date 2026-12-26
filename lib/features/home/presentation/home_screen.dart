@@ -176,6 +176,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     final folders = ref.watch(folderProvider);
     final folderCount = ref.watch(folderCountProvider);
+    final totalRecordsCount = ref.watch(totalRecordsCountProvider);
     final themeMode = ref.watch(themeProvider);
     final isDarkMode = themeMode == ThemeMode.dark;
 
@@ -194,6 +195,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             if (folderCount > 0)
               Text(
                 '$folderCount ${folderCount == 1 ? 'Category' : 'Categories'}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            if (totalRecordsCount > 0)
+              Text(
+                '$totalRecordsCount ${totalRecordsCount == 1 ? 'Record' : 'Records'}',
                 style: TextStyle(
                   fontSize: 12,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -686,8 +695,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                   fontSize: 13,
                 ),
-                overflow: TextOverflow.ellipsis,
-                maxLines: 2,
               ),
             ],
             if (folder.recordsCount > 0) ...[
